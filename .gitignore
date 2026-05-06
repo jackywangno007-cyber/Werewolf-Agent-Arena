@@ -28,6 +28,10 @@ ENV/
 *.log
 logs/
 
+# Game runs (V0.2)
+runs/*
+!runs/.gitkeep
+
 # OS
 .DS_Store
 Thumbs.db
