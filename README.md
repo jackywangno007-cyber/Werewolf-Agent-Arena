@@ -1,17 +1,20 @@
 # Werewolf Agent Arena 🐺
 
-**Multi-Agent Werewolf Game Engine** — A CLI-based framework for running AI-powered werewolf (狼人杀) games with information isolation.
+**多智能体狼人杀实验场** — 让多个 AI Agent 扮演狼人、村民、预言家等角色，通过发言、推理、投票完成完整游戏流程的 CLI 竞技框架。
 
-## V0.1 Features
+> A Multi-Agent Werewolf Game Arena where AI agents play as Werewolf, Villager, Seer, and more — engaging in discussion, reasoning, and voting to complete full game rounds.
 
-- ✅ 5-player simplified werewolf game: 1 Werewolf, 1 Seer, 3 Villagers
-- ✅ Complete game loop: Night → Day Discussion → Voting → Exile → Win Check
-- ✅ State machine with clear phase transitions
-- ✅ **Information isolation**: agents only see what they should know
-- ✅ Rule-based agents with role-specific strategies
-- ✅ Reproducible games with seed support
-- ✅ LLM client placeholder for future AI integration
-- ✅ 35 passing tests across 3 test files
+## V0.1 已实现能力
+
+- ✅ **5 人基础对局**：1 狼人 + 1 预言家 + 3 村民
+- ✅ **完整游戏循环**：夜晚 → 白天发言 → 投票 → 放逐 → 胜负判定
+- ✅ **状态机驱动**：7 阶段状态机 (INIT → NIGHT → DAY_DISCUSSION → VOTING → EXILE → CHECK_WIN → GAME_OVER)
+- ✅ **信息隔离机制**：Agent 只能看到自己应知的信息，无法获取完整 GameState
+- ✅ **规则化 Agent**：狼人伪装、预言家查验、村民推理等角色策略
+- ✅ **Agent 接口雏形**：speak / vote / night_action 标准接口，为后续 LLM 接入预留
+- ✅ **可复现对局**：支持 --seed 固定随机种子
+- ✅ **LLM 客户端占位**：无 API Key 时默认使用规则化 Agent，保证零依赖可运行
+- ✅ **35 个测试用例**：覆盖规则、引擎、信息隔离三大模块
 
 ## Project Structure
 
@@ -126,16 +129,16 @@ All players see: public speeches, vote records, death announcements.
 - Single werewolf (no werewolf teammate coordination)
 - No persistent game history / database
 
-## Roadmap
+## 后续 Roadmap
 
-| Version | Feature |
-|---------|---------|
-| **V0.2** | Human player joining via CLI input |
-| **V0.3** | Web-based game rooms (FastAPI + WebSocket) |
-| **V0.4** | DeepSeek / Qwen / OpenAI LLM agent integration |
-| **V0.5** | Complex roles: Witch, Hunter, Guard |
-| **V0.6** | Agent win-rate evaluation & post-game analysis |
-| **V0.7** | Tournament mode & leaderboard |
+| 版本 | 目标 | 核心内容 |
+|------|------|----------|
+| **V0.2** | 更像真实对局的多智能体推理竞技场 | 完整夜晚行动链、Agent 记忆系统、讨论投票机制强化、游戏日志持久化、可插拔模型接口、基础评测指标 |
+| **V0.3** | 人类玩家加入 | CLI 交互式人类玩家、人机混合对局 |
+| **V0.4** | LLM Agent 接入 | DeepSeek / Qwen / OpenAI-compatible 模型驱动 Agent |
+| **V0.5** | 复杂角色扩展 | 女巫、猎人、守卫等进阶角色及技能 |
+| **V0.6** | Web 界面 | FastAPI + WebSocket 实时游戏房间 |
+| **V0.7** | 评测与竞技 | Agent 胜率统计、赛后复盘报告、排行榜 |
 
 ## License
 
