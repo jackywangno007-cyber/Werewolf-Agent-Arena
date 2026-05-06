@@ -4,17 +4,26 @@
 
 > A Multi-Agent Werewolf Game Arena where AI agents play as Werewolf, Villager, Seer, and more — engaging in discussion, reasoning, and voting to complete full game rounds.
 
-## V0.1 已实现能力
+## V0.2 新增能力
+
+- ✅ **6 人标准对局**：2 狼人 + 1 预言家 + 1 女巫 + 1 猎人 + 1 村民
+- ✅ **5 种角色**：狼人、村民、预言家、女巫（救药/毒药）、猎人（死亡开枪）
+- ✅ **夜晚行动链**：狼人击杀 → 女巫救/毒 → 预言家查验 → 死亡结算
+- ✅ **Agent 记忆系统**：怀疑度网络、信任度网络、推理日志
+- ✅ **投票理由**：每个 Agent 投票时输出理由
+- ✅ **结构化日志**：JSONL 事件日志 + Markdown 复盘文件
+- ✅ **信息隔离增强**：狼人互知队友、女巫知药水状态、预言家知查验结果
+- ✅ **72 个测试用例**：覆盖角色/夜晚/白天/记忆/日志五大模块
+
+## V0.1 已有能力
 
 - ✅ **5 人基础对局**：1 狼人 + 1 预言家 + 3 村民
 - ✅ **完整游戏循环**：夜晚 → 白天发言 → 投票 → 放逐 → 胜负判定
-- ✅ **状态机驱动**：7 阶段状态机 (INIT → NIGHT → DAY_DISCUSSION → VOTING → EXILE → CHECK_WIN → GAME_OVER)
-- ✅ **信息隔离机制**：Agent 只能看到自己应知的信息，无法获取完整 GameState
+- ✅ **状态机驱动**：10+ 阶段状态机（含子阶段）
+- ✅ **信息隔离机制**：Agent 只能看到自己应知的信息
 - ✅ **规则化 Agent**：狼人伪装、预言家查验、村民推理等角色策略
-- ✅ **Agent 接口雏形**：speak / vote / night_action 标准接口，为后续 LLM 接入预留
 - ✅ **可复现对局**：支持 --seed 固定随机种子
-- ✅ **LLM 客户端占位**：无 API Key 时默认使用规则化 Agent，保证零依赖可运行
-- ✅ **35 个测试用例**：覆盖规则、引擎、信息隔离三大模块
+- ✅ **LLM 客户端占位**：无 API Key 时默认使用规则化 Agent，零依赖可运行
 
 ## Project Structure
 
@@ -36,10 +45,14 @@ werewolf_arena/
 │   └── prompts.py           # LLM prompt templates (placeholder)
 ├── memory/
 │   ├── __init__.py
-│   └── memory.py            # Agent memory storage
+│   └── memory.py            # Agent memory with suspicion/trust networks
 ├── llm/
 │   ├── __init__.py
 │   └── model_client.py      # Dummy & OpenAI-compatible clients
+├── logging/                 # V0.2: game logging
+│   ├── __init__.py
+│   ├── jsonl_logger.py      # Structured JSONL event logger
+│   └── replay_writer.py     # Markdown replay generator
 └── utils/
     ├── __init__.py
     └── logger.py            # Logging utilities
@@ -47,10 +60,18 @@ werewolf_arena/
 tests/
 ├── test_rules.py
 ├── test_engine.py
-└── test_information_visibility.py
+├── test_information_visibility.py
+├── test_night_actions.py      # V0.2
+├── test_day_voting.py         # V0.2
+├── test_memory.py             # V0.2
+└── test_logging.py            # V0.2
 
 docs/
-└── v0.1_design.md
+├── v0.1_design.md
+└── v0.2-design.md
+
+runs/                          # V0.2: game output (gitignored)
+└── .gitkeep
 ```
 
 ## Quick Start
@@ -80,14 +101,17 @@ pip install -e .
 ### Run a Game
 
 ```bash
-# Default 5-player game
+# 5-player game (V0.1 compatible)
 python -m werewolf_arena.cli
 
-# With custom seed and max rounds
-python -m werewolf_arena.cli --seed 42 --max-rounds 5
+# 6-player standard game (V0.2)
+python -m werewolf_arena.cli --players 6 --seed 42
 
-# Custom player count
-python -m werewolf_arena.cli --players 5 --seed 123
+# With log export
+python -m werewolf_arena.cli --players 6 --seed 42 --export-log
+
+# Show all role assignments
+python -m werewolf_arena.cli --players 6 --seed 42 --show-roles
 ```
 
 ### Run Tests
@@ -97,16 +121,19 @@ pip install pytest
 pytest tests/ -v
 ```
 
-All 35 tests should pass.
+All 72 tests should pass.
 
 ## Game Flow
 
-1. **INIT** — 5 players created, roles randomly assigned
-2. **NIGHT** — Werewolf kills, Seer checks
-3. **DAY DISCUSSION** — All alive players speak
-4. **VOTING** — Each alive player votes
-5. **EXILE** — Highest vote-getter is exiled
-6. **CHECK_WIN** — Check win conditions, or go to next round
+1. **INIT** — Players created, roles randomly assigned
+2. **NIGHT_WEREWOLF** — Werewolves choose kill target
+3. **NIGHT_WITCH** — Witch may save or poison
+4. **NIGHT_SEER** — Seer checks a player's alignment
+5. **DEATH RESOLUTION** — Kill + poison + hunter revenge applied
+6. **DAY_DISCUSSION** — All alive players speak
+7. **VOTING** — Each alive player votes with reason
+8. **EXILE** — Highest vote-getter exiled (hunter may revenge)
+9. **CHECK_WIN** — Check conditions or go to next round
 
 ## Information Isolation
 
@@ -120,14 +147,14 @@ This is the **core design feature**. The Game Master holds the full game state, 
 
 All players see: public speeches, vote records, death announcements.
 
-## Current Limitations (V0.1)
+## Current Limitations (V0.2)
 
-- No human player support
-- No web UI
-- No real LLM integration (rule-based agents only)
-- Simplified roles (no Witch, Hunter, Guard)
-- Single werewolf (no werewolf teammate coordination)
-- No persistent game history / database
+- Agent 仍是 rule-based，推理能力较简单
+- 还没有接入真实 LLM（接口已预留）
+- 前端可视化尚未实现
+- 无守卫角色（V0.3 计划）
+- 无人类玩家交互
+- 评测指标仍处于初步阶段（需多局统计）
 
 ## 后续 Roadmap
 
