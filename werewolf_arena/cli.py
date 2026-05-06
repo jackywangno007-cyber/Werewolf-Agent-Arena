@@ -1,8 +1,8 @@
-"""CLI entry point for Werewolf Agent Arena V0.1.
+"""CLI entry point for Werewolf Agent Arena V0.2.
 
 Usage:
     python -m werewolf_arena.cli
-    python -m werewolf_arena.cli --players 5 --seed 42 --max-rounds 5
+    python -m werewolf_arena.cli --players 6 --seed 42 --max-rounds 10
 """
 
 import argparse
@@ -20,7 +20,7 @@ def build_agents(
     """Create a RuleBasedAgent for each player.
 
     Returns a dict mapping player_name -> agent, plus a dict mapping
-    player_name -> (night_fn, speak_fn, vote_fn) for engine registration.
+    player_name -> (night_fn, speak_fn, vote_fn, witch_fn) for engine registration.
     """
     agents = {}
     callbacks = {}
@@ -33,6 +33,7 @@ def build_agents(
             "night": agent.night_action,
             "speak": agent.speak,
             "vote": agent.vote,
+            "witch": agent.witch_action,
         }
 
     return agents, callbacks
@@ -46,28 +47,21 @@ def run_game(
     """Create and run a complete werewolf game.
 
     Args:
-        num_players: Total number of players (5 for standard V0.1).
+        num_players: Total number of players (5 or 6 for V0.2).
         seed: Random seed for reproducibility.
         max_rounds: Maximum number of rounds before forced stop.
 
     Returns:
         The GameEngine after the game finishes.
     """
-    # Calculate role distribution
-    num_werewolves = 1
-    num_seers = 1
-    num_villagers = num_players - num_werewolves - num_seers
-
-    if num_villagers < 1:
+    if num_players < 3:
         raise ValueError(
             f"Need at least 3 players. Got num_players={num_players}."
         )
 
-    # Create engine
+    # Create engine (role distribution handled internally via get_role_distribution)
     engine = GameEngine(
         num_players=num_players,
-        num_werewolves=num_werewolves,
-        num_seers=num_seers,
         seed=seed,
         max_rounds=max_rounds,
     )
@@ -87,6 +81,7 @@ def run_game(
             night_action_fn=cb["night"],
             speak_fn=cb["speak"],
             vote_fn=cb["vote"],
+            witch_action_fn=cb["witch"],
         )
 
     # Run the game loop

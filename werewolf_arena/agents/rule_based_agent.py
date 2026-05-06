@@ -22,6 +22,39 @@ class RuleBasedAgent(BaseAgent):
         super().__init__(name=name)
         self._rng = random.Random(seed)
 
+    # ── Memory-driven observation (V0.2) ───────────────────
+
+    def observe(self, observation: dict) -> None:
+        """Record observation and update suspicion/trust networks."""
+        super().observe(observation)
+
+        pub = observation.get("public_state", {})
+        private = observation.get("private_info", {})
+
+        # Update suspicion based on known evil players (seer check)
+        check = private.get("my_seer_check")
+        if check and check.get("result") == "evil":
+            target = check.get("target")
+            self.memory.update_suspicion(target, 0.8)
+            self.memory.record_reasoning(
+                f"Seer check: {target} is evil → high suspicion")
+
+        if check and check.get("result") == "good":
+            target = check.get("target")
+            self.memory.update_trust(target, 0.5)
+            self.memory.record_reasoning(
+                f"Seer check: {target} is good → increased trust")
+
+        # Update suspicion based on voting patterns
+        votes = pub.get("votes", {})
+        for voter, target in votes.items():
+            if voter != self.name:
+                # Someone voting for me increases suspicion
+                if target == self.name:
+                    self.memory.update_suspicion(voter, 0.15)
+                    self.memory.record_reasoning(
+                        f"{voter} voted for me → slight suspicion")
+
     def _get_role(self, observation: dict) -> Role:
         """Extract my role from observation."""
         private = observation.get("private_info", {})
@@ -75,7 +108,8 @@ class RuleBasedAgent(BaseAgent):
 
         # Use poison randomly (50% chance) on a non-self player
         if has_poison and self._rng.random() < 0.3:
-            alive = observation.get("public_state", {}).get("alive_players", [])
+            alive = observation.get(
+                "public_state", {}).get("alive_players", [])
             candidates = [
                 p for p in alive
                 if p != private.get("my_name") and p != kill_target
@@ -218,28 +252,53 @@ class RuleBasedAgent(BaseAgent):
         return self._villager_vote(observation, candidates)
 
     def _werewolf_vote(self, observation: dict, candidates: list[str]) -> str:
-        """Werewolf: vote for a random good player if possible."""
-        # In V0.1, werewolf doesn't know teammates, so vote randomly
+        """Werewolf: vote to deflect suspicion. Prefer non-teammates."""
+        private = observation.get("private_info", {})
+        teammates = private.get("werewolf_teammates", [])
+        non_teammates = [c for c in candidates if c not in teammates]
+        if non_teammates:
+            return self._rng.choice(non_teammates)
         return self._rng.choice(candidates) if candidates else ""
 
     def _seer_vote(self, observation: dict, candidates: list[str]) -> str:
-        """Seer: vote for a known evil player, else random."""
+        """Seer: vote for known evil, else use suspicion network."""
         private = observation.get("private_info", {})
         check = private.get("my_seer_check")
         if check and check.get("result") == "evil":
             target = check.get("target")
             if target in candidates:
+                self.memory.record_reasoning(
+                    f"Voting for {target}: known evil")
                 return target
-        return self._rng.choice(candidates) if candidates else ""
+        return self._memory_suspicion_vote(candidates)
 
     def _villager_vote(self, observation: dict, candidates: list[str]) -> str:
-        """Villager: vote randomly when no information."""
-        return self._rng.choice(candidates) if candidates else ""
+        """Villager: use suspicion network if available, else random."""
+        return self._memory_suspicion_vote(candidates)
 
     def _witch_vote(self, observation: dict, candidates: list[str]) -> str:
-        """Witch: vote randomly (no special voting logic in V0.2)."""
-        return self._rng.choice(candidates) if candidates else ""
+        """Witch: use suspicion network."""
+        return self._memory_suspicion_vote(candidates)
 
     def _hunter_vote(self, observation: dict, candidates: list[str]) -> str:
-        """Hunter: vote randomly (no special voting logic in V0.2)."""
-        return self._rng.choice(candidates) if candidates else ""
+        """Hunter: use suspicion network."""
+        return self._memory_suspicion_vote(candidates)
+
+    def _memory_suspicion_vote(self, candidates: list[str]) -> str:
+        """Vote for the most suspicious candidate based on memory.
+
+        If suspicion data is available, pick the most suspicious.
+        Otherwise, fall back to random.
+        """
+        if not candidates:
+            return ""
+
+        # Check if we have any suspicion data
+        has_data = any(
+            self.memory.suspicion_network.get(c, 0.5) != 0.5
+            for c in candidates
+        )
+        if has_data:
+            return self.memory.get_most_suspicious(candidates)
+
+        return self._rng.choice(candidates)
