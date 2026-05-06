@@ -1,43 +1,45 @@
 """Core game engine: state machine, round management, and game loop."""
 
 import random
+from collections.abc import Callable
 from typing import Optional
 
 from werewolf_arena.game.roles import Role
 from werewolf_arena.game.state import GameState, Phase, PlayerState
 from werewolf_arena.game.rules import (
     check_win_condition,
+    get_role_distribution,
     init_players,
     validate_night_target,
     validate_vote_target,
+    validate_witch_poison_target,
 )
 
 
 class GameEngine:
     """Main game engine managing the werewolf game state machine.
 
-    The engine orchestrates all phases: init, night, day discussion,
-    voting, exile, and win checking. Agents interact with the engine
-    through action methods that enforce information isolation.
+    The engine orchestrates all phases: init, night (with sub-phases),
+    day discussion, voting, exile, hunter revenge, and win checking.
+    Agents interact with the engine through action methods that
+    enforce information isolation.
     """
 
     def __init__(
         self,
         num_players: int = 5,
-        num_werewolves: int = 1,
-        num_seers: int = 1,
         seed: int | None = None,
         max_rounds: int = 10,
     ):
         self.num_players = num_players
-        self.num_werewolves = num_werewolves
-        self.num_seers = num_seers
-        self.num_villagers = num_players - num_werewolves - num_seers
         self.max_rounds = max_rounds
         self.state = GameState(max_rounds=max_rounds)
-        self._agent_night_actions: dict[str, callable] = {}
-        self._agent_speak: dict[str, callable] = {}
-        self._agent_vote: dict[str, callable] = {}
+
+        # Agent callback registries
+        self._agent_night_actions: dict[str, Callable] = {}
+        self._agent_witch_actions: dict[str, Callable] = {}
+        self._agent_speak: dict[str, Callable] = {}
+        self._agent_vote: dict[str, Callable] = {}
 
         if seed is not None:
             random.seed(seed)
@@ -50,27 +52,38 @@ class GameEngine:
         self.state.phase = Phase.INIT
         self.state.round_number = 0
 
+        # Get role distribution based on player count
+        dist = get_role_distribution(self.num_players)
+
         # Create player states
         self.state.players = init_players(
-            num_werewolves=self.num_werewolves,
-            num_seers=self.num_seers,
-            num_villagers=self.num_villagers,
+            num_werewolves=dist["werewolf"],
+            num_seers=dist["seer"],
+            num_villagers=dist["villager"],
+            num_witches=dist["witch"],
+            num_hunters=dist["hunter"],
         )
         self.state.player_order = list(self.state.players.keys())
 
         # Assign roles randomly
         roles = (
-            [Role.WEREWOLF] * self.num_werewolves
-            + [Role.SEER] * self.num_seers
-            + [Role.VILLAGER] * self.num_villagers
+            [Role.WEREWOLF] * dist["werewolf"]
+            + [Role.SEER] * dist["seer"]
+            + [Role.VILLAGER] * dist["villager"]
+            + [Role.WITCH] * dist["witch"]
+            + [Role.HUNTER] * dist["hunter"]
         )
         self._rng.shuffle(roles)
         for name, role in zip(self.state.player_order, roles):
             self.state.players[name].role = role
 
-        self.state.log("=== Werewolf Agent Arena V0.1 ===")
+        self.state.log("=== Werewolf Agent Arena V0.2 ===")
         self.state.log(f"Players: {', '.join(self.state.player_order)}")
         self.state.log("Roles have been assigned.")
+        self.state.record_event("game_start", detail={
+            "num_players": self.num_players,
+            "distribution": dist,
+        })
         self.state.phase = Phase.NIGHT
 
     # ── Agent Registration ─────────────────────────────────────
@@ -78,14 +91,17 @@ class GameEngine:
     def register_agent(
         self,
         name: str,
-        night_action_fn: callable,
-        speak_fn: callable,
-        vote_fn: callable,
+        night_action_fn: Callable,
+        speak_fn: Callable,
+        vote_fn: Callable,
+        witch_action_fn: Callable | None = None,
     ) -> None:
         """Register an agent's action callbacks for each phase."""
         self._agent_night_actions[name] = night_action_fn
         self._agent_speak[name] = speak_fn
         self._agent_vote[name] = vote_fn
+        if witch_action_fn is not None:
+            self._agent_witch_actions[name] = witch_action_fn
 
     # ── Observation Building ───────────────────────────────────
 
@@ -109,7 +125,8 @@ class GameEngine:
         """Build the private information visible only to a specific player.
 
         This includes the player's own role and any role-specific info
-        (e.g., seer check results), but NOT other players' roles.
+        (e.g., seer check results, witch potion status), but NOT
+        other players' roles.
         """
         player = self.state.players.get(player_name)
         if not player:
@@ -127,10 +144,26 @@ class GameEngine:
                 "result": player.seer_check_result,
             }
 
-        # Werewolf knows other werewolves (but not necessarily in V0.1)
+        # Werewolf knows other werewolves (V0.2)
         if player.is_werewolf():
-            # In V0.1, werewolf only knows self; teammates not revealed
-            pass
+            teammates = [
+                p for p in self.state.alive_werewolves()
+                if p != player_name
+            ]
+            if teammates:
+                private["werewolf_teammates"] = teammates
+
+        # Witch knows their potion status (V0.2)
+        if player.is_witch():
+            private["has_antidote"] = player.has_antidote
+            private["has_poison"] = player.has_poison
+            # Witch knows who was killed tonight (to decide save)
+            if self.state.night_kill_target:
+                private["tonight_kill_target"] = self.state.night_kill_target
+
+        # Hunter knows they can revenge (V0.2)
+        if player.is_hunter():
+            private["can_revenge"] = player.can_revenge
 
         return private
 
@@ -145,72 +178,187 @@ class GameEngine:
             "private_info": self.build_private_info(player_name),
         }
 
-    # ── Phase: NIGHT ───────────────────────────────────────────
+    # ── Phase: NIGHT (full chain with sub-phases) ─────────────
 
     def resolve_night(self) -> None:
-        """Execute the night phase: werewolf kill + seer check."""
-        self.state.phase = Phase.NIGHT
+        """Execute the full night phase chain:
+
+        NIGHT_WEREWOLF → NIGHT_WITCH → NIGHT_SEER → death resolution.
+        """
         self.state.round_number += 1
         self.state.night_kill_target = None
         self.state.night_seer_target = None
+        self.state.night_witch_save = False
+        self.state.night_witch_poison_target = None
+        self.state.night_protected_player = None
+        self.state.night_deaths.clear()
         self.state.speeches.clear()
         self.state.votes.clear()
+        self.state.vote_reasons.clear()
         self.state.exiled_player = None
+        self.state.hunter_revenge_target = None
         self.state.death_announcement = ""
 
         self.state.log(f"\n=== Night {self.state.round_number} ===")
+        self.state.record_event("night_start")
 
-        # ── Werewolf kill ──
+        # ── Sub-phase 1: Werewolf Kill ──
+        self._resolve_werewolf_kill()
+
+        # ── Sub-phase 2: Witch Action ──
+        self._resolve_witch_action()
+
+        # ── Sub-phase 3: Seer Check ──
+        self._resolve_seer_check()
+
+        # ── Death Resolution ──
+        self._resolve_night_deaths()
+
+        # ── Hunter Revenge (if hunter died at night) ──
+        self._resolve_hunter_revenge()
+
+        self.state.phase = Phase.DAY_DISCUSSION
+
+    def _resolve_werewolf_kill(self) -> None:
+        """Sub-phase: Werewolves choose a kill target."""
+        self.state.phase = Phase.NIGHT_WEREWOLF
         wolves = self.state.alive_werewolves()
         valid_targets = [
             p for p in self.state.alive_players() if p not in wolves
         ]
 
         if wolves and valid_targets:
-            # Use the first alive werewolf's night action
             wolf_name = wolves[0]
-            obs = self.build_observation(wolf_name)
-            target = self._agent_night_actions[wolf_name](obs, valid_targets)
-            if target and validate_night_target(self.state, wolf_name, target):
-                self.state.night_kill_target = target
-                self.state.log(f"Werewolf selected a target.")
+            if wolf_name in self._agent_night_actions:
+                obs = self.build_observation(wolf_name)
+                target = self._agent_night_actions[wolf_name](
+                    obs, valid_targets)
+                if target and validate_night_target(self.state, wolf_name, target):
+                    self.state.night_kill_target = target
+                    self.state.log("Werewolf selected a target.")
+                    self.state.record_event(
+                        "werewolf_kill", actor=wolf_name, target=target)
 
-        # ── Seer check ──
+    def _resolve_witch_action(self) -> None:
+        """Sub-phase: Witch decides to save or poison."""
+        self.state.phase = Phase.NIGHT_WITCH
+        witches = [
+            p for p in self.state.alive_players()
+            if self.state.players[p].is_witch()
+        ]
+
+        for witch_name in witches:
+            player = self.state.players[witch_name]
+            if not player.has_antidote and not player.has_poison:
+                continue
+
+            if witch_name in self._agent_witch_actions:
+                obs = self.build_observation(witch_name)
+                action = self._agent_witch_actions[witch_name](obs)
+                if not isinstance(action, dict):
+                    continue
+
+                # Handle save
+                if action.get("save") and player.has_antidote:
+                    if self.state.night_kill_target:
+                        player.has_antidote = False
+                        self.state.night_witch_save = True
+                        self.state.night_protected_player = self.state.night_kill_target
+                        self.state.log("Witch used antidote to save a player.")
+                        self.state.record_event(
+                            "witch_save", actor=witch_name,
+                            target=self.state.night_kill_target)
+
+                # Handle poison
+                poison_target = action.get("poison_target")
+                if poison_target and player.has_poison:
+                    if validate_witch_poison_target(
+                            self.state, witch_name, poison_target):
+                        player.has_poison = False
+                        self.state.night_witch_poison_target = poison_target
+                        self.state.log("Witch used poison.")
+                        self.state.record_event(
+                            "witch_poison", actor=witch_name,
+                            target=poison_target)
+
+    def _resolve_seer_check(self) -> None:
+        """Sub-phase: Seer checks a player's alignment."""
+        self.state.phase = Phase.NIGHT_SEER
         seers = [
-            p
-            for p in self.state.alive_players()
+            p for p in self.state.alive_players()
             if self.state.players[p].is_seer()
         ]
         valid_check_targets = [
-            p
-            for p in self.state.alive_players()
+            p for p in self.state.alive_players()
             if p not in seers
         ]
 
-        if seers and valid_check_targets:
-            seer_name = seers[0]
+        for seer_name in seers:
+            if seer_name not in self._agent_night_actions:
+                continue
             obs = self.build_observation(seer_name)
             target = self._agent_night_actions[seer_name](
                 obs, valid_check_targets)
             if target and validate_night_target(self.state, seer_name, target):
                 self.state.night_seer_target = target
-                # Store check result on the seer's private state
                 target_player = self.state.players[target]
-                if target_player.is_werewolf():
-                    self.state.players[seer_name].seer_check_result = "evil"
-                else:
-                    self.state.players[seer_name].seer_check_result = "good"
-                self.state.log(f"Seer checked a player.")
+                result = "evil" if target_player.is_werewolf() else "good"
+                self.state.players[seer_name].seer_check_result = result
+                self.state.log("Seer checked a player.")
+                self.state.record_event(
+                    "seer_check", actor=seer_name, target=target,
+                    detail={"result": result})
 
-        # Resolve deaths
-        if self.state.night_kill_target:
+    def _resolve_night_deaths(self) -> None:
+        """Apply night deaths: kill (unless saved) + poison."""
+        deaths = []
+
+        # Werewolf kill (unless saved by witch)
+        if self.state.night_kill_target and not self.state.night_witch_save:
             victim = self.state.players[self.state.night_kill_target]
-            victim.mark_dead()
-            self.state.death_announcement = (
-                f"Last night, {self.state.night_kill_target} died."
-            )
+            victim.mark_dead(reason="werewolf_kill")
+            deaths.append(self.state.night_kill_target)
 
-        self.state.phase = Phase.DAY_DISCUSSION
+        # Witch poison
+        if self.state.night_witch_poison_target:
+            target = self.state.players[self.state.night_witch_poison_target]
+            if target.alive:
+                target.mark_dead(reason="witch_poison")
+                deaths.append(self.state.night_witch_poison_target)
+
+        self.state.night_deaths = deaths
+
+        if deaths:
+            names = ", ".join(deaths)
+            self.state.death_announcement = f"Last night, {names} died."
+        else:
+            self.state.death_announcement = ""
+
+    def _resolve_hunter_revenge(self) -> None:
+        """If a hunter died during the night, they can shoot someone."""
+        self.state.phase = Phase.HUNTER_REVENGE
+
+        for name in self.state.night_deaths:
+            player = self.state.players[name]
+            if not player.is_hunter() or not player.can_revenge:
+                continue
+
+            alive = self.state.alive_players()
+            if not alive:
+                continue
+
+            if name in self._agent_night_actions:
+                obs = self.build_observation(name)
+                target = self._agent_night_actions[name](obs, alive)
+                if target and target in alive:
+                    self.state.hunter_revenge_target = target
+                    self.state.players[target].mark_dead(reason="hunter_shot")
+                    player.can_revenge = False
+                    if target not in self.state.night_deaths:
+                        self.state.night_deaths.append(target)
+                    self.state.log(f"Hunter {name} took revenge on {target}!")
+                    self.state.record_event(
+                        "hunter_revenge", actor=name, target=target)
 
     # ── Phase: DAY_DISCUSSION ──────────────────────────────────
 

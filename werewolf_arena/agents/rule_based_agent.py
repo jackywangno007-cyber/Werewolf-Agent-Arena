@@ -44,7 +44,46 @@ class RuleBasedAgent(BaseAgent):
             return self._werewolf_night_action(observation, candidates)
         if role == Role.SEER:
             return self._seer_night_action(observation, candidates)
+        if role == Role.WITCH:
+            return None  # Witch uses witch_action() instead
+        if role == Role.HUNTER:
+            return self._hunter_revenge_action(observation, candidates)
         return None
+
+    # ── Witch Action (V0.2) ────────────────────────────────
+
+    def witch_action(self, observation: dict) -> dict:
+        """Witch decides whether to save or poison.
+
+        Returns: {"save": bool, "poison_target": str|None}
+
+        Simple rule: use antidote on first kill; poison a random player later.
+        """
+        private = observation.get("private_info", {})
+        if private.get("my_role") != "witch":
+            return {"save": False, "poison_target": None}
+
+        has_antidote = private.get("has_antidote", False)
+        has_poison = private.get("has_poison", False)
+        kill_target = private.get("tonight_kill_target")
+
+        action = {"save": False, "poison_target": None}
+
+        # Always save the first kill if antidote available
+        if has_antidote and kill_target:
+            action["save"] = True
+
+        # Use poison randomly (50% chance) on a non-self player
+        if has_poison and self._rng.random() < 0.3:
+            alive = observation.get("public_state", {}).get("alive_players", [])
+            candidates = [
+                p for p in alive
+                if p != private.get("my_name") and p != kill_target
+            ]
+            if candidates:
+                action["poison_target"] = self._rng.choice(candidates)
+
+        return action
 
     def _werewolf_night_action(
         self, observation: dict, candidates: list[str]
@@ -64,6 +103,14 @@ class RuleBasedAgent(BaseAgent):
             return self._rng.choice(candidates)
         return candidates[0] if candidates else None
 
+    def _hunter_revenge_action(
+        self, observation: dict, candidates: list[str]
+    ) -> str:
+        """Hunter: when dying, shoot a random player."""
+        if candidates:
+            return self._rng.choice(candidates)
+        return ""
+
     # ── Speak ──────────────────────────────────────────────
 
     def speak(self, observation: dict) -> str:
@@ -72,6 +119,10 @@ class RuleBasedAgent(BaseAgent):
             return self._werewolf_speak(observation)
         if role == Role.SEER:
             return self._seer_speak(observation)
+        if role == Role.WITCH:
+            return self._witch_speak(observation)
+        if role == Role.HUNTER:
+            return self._hunter_speak(observation)
         return self._villager_speak(observation)
 
     def _werewolf_speak(self, observation: dict) -> str:
@@ -128,6 +179,30 @@ class RuleBasedAgent(BaseAgent):
         ]
         return self._rng.choice(phrases)
 
+    def _witch_speak(self, observation: dict) -> str:
+        """Witch: cautious speech, may hint at potion usage."""
+        private = observation.get("private_info", {})
+        has_antidote = private.get("has_antidote", False)
+        has_poison = private.get("has_poison", False)
+
+        phrases = [
+            f"I have some information that might be useful later.",
+            f"Let's be careful with our votes. We don't want to exile the wrong person.",
+            f"I'm watching and listening. Some things don't add up.",
+            f"We need to work together to find the werewolves.",
+        ]
+        return self._rng.choice(phrases)
+
+    def _hunter_speak(self, observation: dict) -> str:
+        """Hunter: confident speech."""
+        phrases = [
+            f"I'm confident we can find the werewolf if we work together.",
+            f"Let's not waste time. Who do we suspect?",
+            f"I'm ready to take action if needed. Let's vote wisely.",
+            f"Someone here is lying. We need to figure out who.",
+        ]
+        return self._rng.choice(phrases)
+
     # ── Vote ───────────────────────────────────────────────
 
     def vote(self, observation: dict, candidates: list[str]) -> str:
@@ -136,6 +211,10 @@ class RuleBasedAgent(BaseAgent):
             return self._werewolf_vote(observation, candidates)
         if role == Role.SEER:
             return self._seer_vote(observation, candidates)
+        if role == Role.WITCH:
+            return self._witch_vote(observation, candidates)
+        if role == Role.HUNTER:
+            return self._hunter_vote(observation, candidates)
         return self._villager_vote(observation, candidates)
 
     def _werewolf_vote(self, observation: dict, candidates: list[str]) -> str:
@@ -155,4 +234,12 @@ class RuleBasedAgent(BaseAgent):
 
     def _villager_vote(self, observation: dict, candidates: list[str]) -> str:
         """Villager: vote randomly when no information."""
+        return self._rng.choice(candidates) if candidates else ""
+
+    def _witch_vote(self, observation: dict, candidates: list[str]) -> str:
+        """Witch: vote randomly (no special voting logic in V0.2)."""
+        return self._rng.choice(candidates) if candidates else ""
+
+    def _hunter_vote(self, observation: dict, candidates: list[str]) -> str:
+        """Hunter: vote randomly (no special voting logic in V0.2)."""
         return self._rng.choice(candidates) if candidates else ""
