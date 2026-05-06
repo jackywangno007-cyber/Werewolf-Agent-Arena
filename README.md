@@ -158,14 +158,13 @@ All players see: public speeches, vote records, death announcements.
 
 ## 后续 Roadmap
 
-| 版本 | 目标 | 核心内容 |
-|------|------|----------|
-| **V0.2** | 更像真实对局的多智能体推理竞技场 | 完整夜晚行动链、Agent 记忆系统、讨论投票机制强化、游戏日志持久化、可插拔模型接口、基础评测指标 |
-| **V0.3** | 人类玩家加入 | CLI 交互式人类玩家、人机混合对局 |
-| **V0.4** | LLM Agent 接入 | DeepSeek / Qwen / OpenAI-compatible 模型驱动 Agent |
-| **V0.5** | 复杂角色扩展 | 女巫、猎人、守卫等进阶角色及技能 |
-| **V0.6** | Web 界面 | FastAPI + WebSocket 实时游戏房间 |
-| **V0.7** | 评测与竞技 | Agent 胜率统计、赛后复盘报告、排行榜 |
+- ✅ **V0.1** — CLI 基础游戏引擎：5 人局、状态机、信息隔离
+- ✅ **V0.2** — 完整 6 人 rule-based 狼人杀：5 种角色、夜晚行动链、Agent 记忆、JSONL/Markdown 日志
+- 🚧 **V0.3** — LLM Agent 接入：OpenAI-compatible 模型客户端、Prompt 模板、多局评测雏形
+  - 设计文档：[docs/v0.3-design.md](docs/v0.3-design.md)
+- 🔮 **V0.4** — Web replay 可视化、人类玩家模式、Arena Dashboard
+- 🔮 **V0.5** — 复杂角色扩展：守卫、白痴、丘比特
+- 🔮 **V0.6** — 多模型对战、Prompt 优化、竞技排行榜
 
 ## License
 
