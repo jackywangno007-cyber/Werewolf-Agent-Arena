@@ -391,6 +391,7 @@ class GameEngine:
         """Execute the voting phase: each alive player votes."""
         self.state.phase = Phase.VOTING
         self.state.votes.clear()
+        self.state.vote_reasons.clear()
 
         self.state.log(f"\n=== Voting ===")
         alive = self.state.alive_players()
@@ -405,14 +406,38 @@ class GameEngine:
             target = self._agent_vote[name](obs, candidates)
             if target and validate_vote_target(self.state, name, target):
                 self.state.votes[name] = target
-                self.state.log(f"{name} -> {target}")
+                # Generate a vote reason (V0.2)
+                reason = self._generate_vote_reason(name, target, obs)
+                self.state.vote_reasons[name] = reason
+                self.state.log(f"{name} -> {target}  [{reason}]")
+                self.state.record_event(
+                    "vote", actor=name, target=target,
+                    detail={"reason": reason})
 
         self.state.phase = Phase.EXILE
+
+    def _generate_vote_reason(
+        self, voter: str, target: str, observation: dict
+    ) -> str:
+        """Generate a basic vote reason based on agent observation (V0.2)."""
+        private = observation.get("private_info", {})
+        role = private.get("my_role", "villager")
+
+        if role == "seer":
+            check = private.get("my_seer_check", {})
+            if check.get("target") == target:
+                return f"I checked {target} and they are {check.get('result', 'unknown')}"
+        if role == "werewolf":
+            return f"I find {target}'s behavior suspicious"
+        return f"{target} seems suspicious to me"
 
     # ── Phase: EXILE ───────────────────────────────────────────
 
     def resolve_exile(self) -> None:
-        """Tally votes and exile the player with the most votes."""
+        """Tally votes and exile the player with the most votes.
+
+        Tie-break rule (V0.2): If tied, no one is exiled.
+        """
         self.state.phase = Phase.EXILE
 
         if not self.state.votes:
@@ -434,16 +459,50 @@ class GameEngine:
         if len(top_candidates) == 1:
             exiled = top_candidates[0]
             self.state.exiled_player = exiled
-            self.state.players[exiled].mark_dead()
-            self.state.log(f"{exiled} was exiled.")
+            self.state.players[exiled].mark_dead(reason="vote")
+            self.state.log(
+                f"{exiled} was exiled with {max_votes} vote(s).")
+            self.state.record_event(
+                "exile", target=exiled,
+                detail={"votes": max_votes, "total_votes": dict(vote_counts)})
+
+            # Check for hunter revenge after exile
+            self._resolve_exile_hunter_revenge(exiled)
         else:
             # Tie — no exile
             self.state.log(
-                f"Tie between {', '.join(top_candidates)}. No one is exiled."
+                f"Tie between {', '.join(top_candidates)} "
+                f"({max_votes} votes each). No one is exiled."
             )
             self.state.exiled_player = None
 
         self.state.phase = Phase.CHECK_WIN
+
+    def _resolve_exile_hunter_revenge(self, exiled_name: str) -> None:
+        """If the exiled player is a hunter, they can shoot someone."""
+        player = self.state.players[exiled_name]
+        if not player.is_hunter() or not player.can_revenge:
+            return
+
+        alive = [
+            p for p in self.state.alive_players() if p != exiled_name
+        ]
+        if not alive:
+            return
+
+        self.state.phase = Phase.HUNTER_REVENGE
+
+        if exiled_name in self._agent_night_actions:
+            obs = self.build_observation(exiled_name)
+            target = self._agent_night_actions[exiled_name](obs, alive)
+            if target and target in alive:
+                self.state.hunter_revenge_target = target
+                self.state.players[target].mark_dead(reason="hunter_shot")
+                player.can_revenge = False
+                self.state.log(
+                    f"Hunter {exiled_name} took revenge on {target}!")
+                self.state.record_event(
+                    "hunter_revenge", actor=exiled_name, target=target)
 
     # ── Phase: CHECK_WIN ───────────────────────────────────────
 
@@ -454,6 +513,10 @@ class GameEngine:
         result = check_win_condition(self.state)
         if result:
             self.state.winner = result
+            self.state.win_reason = (
+                "All werewolves eliminated." if result == "good"
+                else "Werewolves outnumber good players."
+            )
             self.state.phase = Phase.GAME_OVER
         else:
             self.state.phase = Phase.NIGHT
